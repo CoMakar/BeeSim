@@ -37,12 +37,17 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
     _starvation_cap = 1.0
     _starvation_inc_rate = 0.002
     _starvation_dec_rate = 0.001
+    _infection_growth_rate = 0.001
+    _infection_mortality_factor = 5.0
+    _infection_foraging_severity = 0.7
+    _infection_consumption_factor = 0.3
     state: SimObjectState
 
     def __init__(self):
         super().__init__()
         self.__lifespan = 0
         self.__starvation_factor = 0.0
+        self.__infection_level = 0.0
         
         self.__honey_consumption_multiplier = 0.0
         self.__rest_time = 0
@@ -64,8 +69,19 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
         self.__starvation_factor = clamp(value, 0.0, self._starvation_cap)
         
     @property
+    def infection_level(self) -> float:
+        return self.__infection_level
+    
+    @infection_level.setter
+    def infection_level(self, value):
+        self.__infection_level = clamp(value, 0.0, 1.0)
+        
+    @property
     def honey_consumption_multiplier(self) -> float:
-        return self.__honey_consumption_multiplier
+        # Increase consumption due to infection
+        base = self.__honey_consumption_multiplier
+        extra = self.infection_level * self._infection_consumption_factor
+        return clamp(base + extra, 0.0, 1.0)
     
     @honey_consumption_multiplier.setter
     def honey_consumption_multiplier(self, value):
@@ -104,7 +120,12 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
     
         self.state.update()
 
-        self.lifespan -= 1
+        # Infection progression
+        self.infection_level += self._infection_growth_rate
+        
+        # Lifespan reduction due to infection
+        extra_lifespan_loss = int(self.infection_level * self._infection_mortality_factor)
+        self.lifespan -= 1 + extra_lifespan_loss
         self.age += 1
         self.starvation_rate += self._starvation_inc_rate if not self.consume_honey() else -self._starvation_dec_rate
 
@@ -229,7 +250,10 @@ class WorkerBee(LiveBee):
         
     @property
     def honey_income(self):
-        return self.honey_income_base + self.weight * self.honey_income_multiplier
+        base = self.honey_income_base + self.weight * self.honey_income_multiplier
+        # Reduce foraging efficiency due to infection
+        penalty = self.infection_level * self._infection_foraging_severity
+        return max(0.0, base * (1.0 - penalty))
         
     def donate_honey(self):
         self.hive.put_honey(self.honey_income)
