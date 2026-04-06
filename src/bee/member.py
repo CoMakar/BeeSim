@@ -8,10 +8,18 @@ from src.common import SimHiveObject, HasBehavior, HasUUID, SimObjectState
 from lib.state_lib.transition_table import StateTransitionTable
 from src.utils.num import clamp, linear_remap, deviate
 
+# Nosema infection model constants
+NOSEMA_GROWTH_RATE = 0.001
+NOSEMA_MORTALITY_FACTOR = 5.0
+NOSEMA_FORAGING_SEVERITY = 0.7
+NOSEMA_CONSUMPTION_FACTOR = 0.3
+
+
 
 class AbstractBee(ABC):
     @abstractmethod
     def __init__(self):
+        self.infection_level = 0.0  # Nosema infection level (0-1)
         super().__init__()
         self.__weight = 0.0
         self.__age = 0
@@ -94,6 +102,15 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
         self.hive.bee_died(self, reason)
         
     def update(self):
+        # Nosema infection update
+        self.infection_level = min(1.0, self.infection_level + NOSEMA_GROWTH_RATE)
+        if hasattr(self, \"lifespan\"):
+            self.lifespan -= self.infection_level * NOSEMA_MORTALITY_FACTOR
+        if getattr(self, \"role\", None) == \"worker\":
+            if hasattr(self, \"honey_income\"):
+                self.honey_income *= (1 - NOSEMA_FORAGING_SEVERITY * self.infection_level)
+            if hasattr(self, \"honey_consumption\"):
+                self.honey_consumption *= (1 + NOSEMA_CONSUMPTION_FACTOR * self.infection_level)
         if self.lifespan == 0:
             self.die(DeathReason.NATURAL)
             return
