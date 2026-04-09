@@ -37,6 +37,13 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
     _starvation_cap = 1.0
     _starvation_inc_rate = 0.002
     _starvation_dec_rate = 0.001
+
+    # Nosema ceranae infection model constants
+    _INFECTION_GROWTH_RATE = 0.001
+    _INFECTION_MORTALITY_FACTOR = 5.0
+    _INFECTION_FORAGING_SEVERITY = 0.7
+    _INFECTION_CONSUMPTION_FACTOR = 0.3
+
     state: SimObjectState
 
     def __init__(self):
@@ -46,6 +53,9 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
         
         self.__honey_consumption_multiplier = 0.0
         self.__rest_time = 0
+        
+        # Infection level (0.0 = uninfected, 1.0 = fully infected)
+        self.__infection_level = 0.0
     
     @property
     def lifespan(self) -> int:
@@ -83,17 +93,40 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
     def honey_consumption(self) -> float:
         return self.weight * self.honey_consumption_multiplier
             
+    @property
+    def infection_level(self) -> float:
+        return self.__infection_level
+    
+    @infection_level.setter
+    def infection_level(self, value):
+        # Clamp infection level between 0 and 1
+        self.__infection_level = clamp(value, 0.0, 1.0)
+    
+    def _update_infection(self):
+        # Increment infection level and adjust metabolic parameters.
+        self.infection_level = self.infection_level + self._INFECTION_GROWTH_RATE
+        self.honey_consumption_multiplier = clamp(
+            self.honey_consumption_multiplier + self.infection_level * self._INFECTION_CONSUMPTION_FACTOR,
+            0.0,
+            1.0
+        )
+    
     def consume_honey(self):
         honey_desired = self.honey_consumption
         honey_got = self.hive.take_honey(honey_desired)
         self.weight += honey_got / 100
-
+        
         return honey_got >= honey_desired
-
+    
     def die(self, reason: DeathReason):
         self.hive.bee_died(self, reason)
         
     def update(self):
+        # Apply infection dynamics before other updates
+        self._update_infection()
+        # Additional lifespan reduction due to infection
+        extra_lifespan_loss = int(self.infection_level * self._INFECTION_MORTALITY_FACTOR)
+
         if self.lifespan == 0:
             self.die(DeathReason.NATURAL)
             return
@@ -101,10 +134,11 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
         if self.starvation_rate == self._starvation_cap:
             self.die(DeathReason.STARVATION)
             return
-    
+        
         self.state.update()
 
-        self.lifespan -= 1
+        # Reduce lifespan, accounting for infection impact
+        self.lifespan -= (1 + extra_lifespan_loss)
         self.age += 1
         self.starvation_rate += self._starvation_inc_rate if not self.consume_honey() else -self._starvation_dec_rate
 
@@ -229,8 +263,10 @@ class WorkerBee(LiveBee):
         
     @property
     def honey_income(self):
-        return self.honey_income_base + self.weight * self.honey_income_multiplier
-        
+        base_income = self.honey_income_base + self.weight * self.honey_income_multiplier
+        # Reduce income due to Nosema infection severity
+        return base_income * max(0.0, 1 - self.infection_level * self._INFECTION_FORAGING_SEVERITY)
+
     def donate_honey(self):
         self.hive.put_honey(self.honey_income)
         
