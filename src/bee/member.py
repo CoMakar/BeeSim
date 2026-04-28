@@ -37,13 +37,20 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
     _starvation_cap = 1.0
     _starvation_inc_rate = 0.002
     _starvation_dec_rate = 0.001
+
+    # Nosema ceranae infection model constants
+    INFECTION_GROWTH_RATE = 0.001       # Infection level increase per update step
+    INFECTION_MORTALITY_FACTOR = 5.0    # Additional lifespan reduction scaling factor
+    INFECTION_FORAGING_SEVERITY = 0.7   # Proportion of honey income reduction at max infection
+    INFECTION_CONSUMPTION_FACTOR = 0.3  # Additional consumption multiplier at max infection
+
     state: SimObjectState
 
     def __init__(self):
         super().__init__()
         self.__lifespan = 0
         self.__starvation_factor = 0.0
-        
+        self.__infection_level = 0.0
         self.__honey_consumption_multiplier = 0.0
         self.__rest_time = 0
     
@@ -62,6 +69,15 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
     @starvation_rate.setter
     def starvation_rate(self, value):
         self.__starvation_factor = clamp(value, 0.0, self._starvation_cap)
+    
+    @property
+    def infection_level(self) -> float:
+        """Current Nosema ceranae infection level (0.0 = uninfected, 1.0 = fully infected)."""
+        return self.__infection_level
+    
+    @infection_level.setter
+    def infection_level(self, value):
+        self.__infection_level = clamp(value, 0.0, 1.0)
         
     @property
     def honey_consumption_multiplier(self) -> float:
@@ -81,13 +97,14 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
         
     @property
     def honey_consumption(self) -> float:
-        return self.weight * self.honey_consumption_multiplier
+        """Honey consumption per step, increased by Nosema ceranae infection."""
+        infection_increase = self.infection_level * self.INFECTION_CONSUMPTION_FACTOR
+        return self.weight * (self.honey_consumption_multiplier + infection_increase)
             
     def consume_honey(self):
         honey_desired = self.honey_consumption
         honey_got = self.hive.take_honey(honey_desired)
         self.weight += honey_got / 100
-
         return honey_got >= honey_desired
 
     def die(self, reason: DeathReason):
@@ -97,14 +114,18 @@ class LiveBee(AbstractBee, SimHiveObject, HasBehavior, HasUUID):
         if self.lifespan == 0:
             self.die(DeathReason.NATURAL)
             return
-        
         if self.starvation_rate == self._starvation_cap:
             self.die(DeathReason.STARVATION)
             return
-    
+
+        # Nosema ceranae infection progression: infection level increases each update step
+        self.infection_level = min(1.0, self.infection_level + self.INFECTION_GROWTH_RATE)
+
         self.state.update()
 
-        self.lifespan -= 1
+        # Infection reduces lifespan proportionally: additional loss scales with infection level
+        infection_lifespan_loss = round(self.infection_level * self.INFECTION_MORTALITY_FACTOR)
+        self.lifespan -= 1 + infection_lifespan_loss
         self.age += 1
         self.starvation_rate += self._starvation_inc_rate if not self.consume_honey() else -self._starvation_dec_rate
 
@@ -123,7 +144,6 @@ class DeadBee(AbstractBee, SimHiveObject, HasUUID):
     def reason(self, value):
         if not isinstance(value, DeathReason):
             raise ValueError("Invalid death reason type")
-        
         self.__reason = value
 
     @property
@@ -134,7 +154,6 @@ class DeadBee(AbstractBee, SimHiveObject, HasUUID):
     def was(self, value):
         if not issubclass(value, LiveBee):
             raise ValueError("Invalid bee type")
-        
         self.__was = value
         
         
@@ -149,11 +168,9 @@ class QueenBee(LiveBee):
         self.lifespan = math.inf
         self.honey_consumption_multiplier = 0.0
         self.weight = 800
-
         self.fertility_base = 5
         self.fertility_max = 50
         self.rest_time = 1500
-        
         self.bsm.set_state(state.Resting(self))
 
     @property
@@ -181,22 +198,16 @@ class DroneBee(LiveBee):
         self.lifespan = round(deviate(1700, 0.2))
         self.honey_consumption_multiplier = deviate(0.15, 0.33)
         self.weight = 8
-        
         self.fertility = round(deviate(1, 0.55))
         self.rest_time = round(deviate(400, 0.5))
-        
         self.bsm.set_state(state.Resting(self))
 
     def fertilize_eggs(self):
         unfertilized = tuple(filter(lambda e: not e.is_fertilized, self.hive.eggs))
-
         amount = min(self.fertility, len(unfertilized))
-
         if amount == 0:
             return
-
         chosen = rng.sample(unfertilized, k=amount)
-
         for egg in chosen:
             self.hive.egg_fertilized(egg)
 
@@ -212,15 +223,11 @@ class WorkerBee(LiveBee):
         self.lifespan = round(deviate(4000, 0.15))
         self.honey_consumption_multiplier = deviate(0.1, 0.25)
         self.weight = 20
-        
         self.honey_harvest_time = round(deviate(300, 0.07))
         self.honey_income_multiplier = 0.2
         self.honey_income_base = 20
-
         self.clean_attempts = 3
-
         self.rest_time = round(deviate(400, 0.2))
-
         self.bsm.set_state(state.Resting(self))
 
     @property
@@ -229,7 +236,10 @@ class WorkerBee(LiveBee):
         
     @property
     def honey_income(self):
-        return self.honey_income_base + self.weight * self.honey_income_multiplier
+        """Honey income per harvest, reduced by Nosema ceranae infection."""
+        base_income = self.honey_income_base + self.weight * self.honey_income_multiplier
+        infection_reduction = self.infection_level * self.INFECTION_FORAGING_SEVERITY
+        return base_income * (1.0 - infection_reduction)
         
     def donate_honey(self):
         self.hive.put_honey(self.honey_income)
@@ -237,12 +247,10 @@ class WorkerBee(LiveBee):
     def clean_hive(self):
         if len(self.hive.dead_bees_in_hive) == 0:
             return
-        
         dead_bee = rng.choice(tuple(self.hive.dead_bees_in_hive))
-        
         if self.weight >= dead_bee.weight:
             self.hive.dead_bee_cleaned(dead_bee)
-        
+
 
 class Larva(LiveBee):
     _behavior = StateTransitionTable({
@@ -251,13 +259,3 @@ class Larva(LiveBee):
     
     def __init__(self):
         super().__init__()
-        self.lifespan = math.inf
-        self.honey_consumption_multiplier = 0.3
-        self.weight = 2
-        
-        self.growth_time = round(deviate(800, 0.2))
-        
-        self.bsm.set_state(state.Growing(self))
-        
-    def transform(self):
-        self.hive.larva_transformed(self)
